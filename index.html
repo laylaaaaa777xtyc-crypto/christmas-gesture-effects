@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Santa Tell Me · 手势圣诞夜</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #050816; color: #fff;
+    font-family: -apple-system, "PingFang SC", "Helvetica Neue", sans-serif; }
+  #stage { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; }
+  video { display: none; }
+
+  #intro { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 22px; background: radial-gradient(ellipse at 50% 40%, #1b2a5a 0%, #070b1f 60%, #03040c 100%); z-index: 10;
+    transition: opacity .8s; text-align: center; padding: 24px; }
+  #intro.hide { opacity: 0; pointer-events: none; }
+  #intro h1 { font-size: clamp(40px, 7vw, 86px); font-weight: 800; letter-spacing: 2px;
+    background: linear-gradient(90deg, #ffd36b, #fff4d6, #ff5a6e, #ffd36b); background-size: 300% 100%;
+    -webkit-background-clip: text; background-clip: text; color: transparent; animation: shine 6s linear infinite;
+    filter: drop-shadow(0 0 18px rgba(255, 200, 120, .45)); }
+  @keyframes shine { to { background-position: 300% 0; } }
+  #intro p { opacity: .8; font-size: 16px; line-height: 1.8; }
+  .row { display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; align-items: center; }
+  .btn { border: 0; cursor: pointer; font-size: 18px; font-weight: 700; padding: 14px 34px; border-radius: 999px; color: #fff;
+    background: linear-gradient(135deg, #e8283c, #a3101f); box-shadow: 0 0 28px rgba(255, 60, 80, .55), inset 0 1px 0 rgba(255,255,255,.3); }
+  .btn:disabled { opacity: .5; cursor: wait; }
+  .btn.ghost { background: rgba(255,255,255,.08); box-shadow: inset 0 0 0 1px rgba(255,255,255,.25); font-size: 15px; padding: 11px 22px; }
+  #musicName { font-size: 13px; opacity: .7; }
+  #status { font-size: 13px; opacity: .65; min-height: 18px; }
+
+  #hud { position: fixed; left: 16px; bottom: 16px; z-index: 5; font-size: 13px; line-height: 1.9;
+    background: rgba(8, 12, 30, .45); backdrop-filter: blur(8px); padding: 12px 16px; border-radius: 14px;
+    border: 1px solid rgba(255,255,255,.12); transition: opacity .4s; }
+  #hud b { color: #ffd36b; font-weight: 600; display: inline-block; min-width: 30px; }
+  #hud .on { color: #fff; text-shadow: 0 0 10px #ffd36b; }
+  #hud .on b { color: #ff6b7d; }
+  #gestureNow { position: fixed; top: 22px; left: 50%; transform: translateX(-50%); z-index: 5; font-size: 22px; font-weight: 700;
+    letter-spacing: 2px; text-shadow: 0 0 14px rgba(255, 210, 120, .9); opacity: 0; transition: opacity .3s; pointer-events: none; }
+  #controls { position: fixed; right: 16px; bottom: 16px; z-index: 5; display: flex; gap: 8px; }
+  #controls button { background: rgba(8,12,30,.5); color: #fff; border: 1px solid rgba(255,255,255,.18); border-radius: 999px;
+    padding: 8px 14px; cursor: pointer; font-size: 13px; backdrop-filter: blur(8px); }
+  #brightBox { display: flex; align-items: center; gap: 8px; background: rgba(8,12,30,.5); border: 1px solid rgba(255,255,255,.18);
+    border-radius: 999px; padding: 6px 14px; font-size: 13px; backdrop-filter: blur(8px); }
+  #brightBox input { width: 120px; accent-color: #ffcf5a; cursor: pointer; }
+  #brightVal { min-width: 38px; text-align: right; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<video id="cam" playsinline muted></video>
+<audio id="music" loop></audio>
+
+<div id="intro">
+  <h1>🎄 Santa Tell Me 🎅</h1>
+  <p>打开摄像头，用手势召唤圣诞魔法<br/>头顶会自动戴上会变换的圣诞帽，特效随音乐节拍律动</p>
+  <div class="row">
+    <label class="btn ghost" for="file">🎵 选择《Santa Tell Me》音频</label>
+    <input id="file" type="file" accept="audio/*" hidden />
+    <span id="musicName">未选择（也可把 santa-tell-me.mp3 放进项目目录自动加载）</span>
+  </div>
+  <button id="start" class="btn">✨ 开始圣诞魔法</button>
+  <div id="status"></div>
+</div>
+
+<div id="gestureNow"></div>
+<div id="hud">
+  <div data-g="Open_Palm"><b>🖐</b> 张开手掌 · 雪花魔法阵</div>
+  <div data-g="Closed_Fist"><b>✊</b> 握拳蓄力 → 张开 · 圣诞烟花</div>
+  <div data-g="Pointing_Up"><b>☝️</b> 食指 · 星光画笔</div>
+  <div data-g="Victory"><b>✌️</b> 比耶 · 换一顶圣诞帽</div>
+  <div data-g="Thumb_Up"><b>👍</b> 点赞 · 礼物 & 拐杖糖雨</div>
+  <div data-g="ILoveYou"><b>🤟</b> 爱你 · 爱心飘飘</div>
+  <div data-g="TwoPalms"><b>🙌</b> 双手张开 · 召唤圣诞树</div>
+  <div data-g="Heart"><b>🫶</b> 双手比心 · 圣诞老人驾到</div>
+</div>
+<div id="controls">
+  <label id="brightBox" title="背景亮度">☀️ <input id="bright" type="range" min="0.4" max="1.8" step="0.05" /> <span id="brightVal"></span></label>
+  <button id="btnMusic">⏯ 音乐</button>
+  <button id="btnHud">☰ 提示</button>
+</div>
+
+<script type="module" src="./main.js"></script>
+</body>
+</html>

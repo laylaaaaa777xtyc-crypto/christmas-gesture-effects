@@ -1,0 +1,8 @@
+.DS_Store
+# 音乐有版权，不入库
+*.mp3
+*.m4a
+*.wav
+*.flac
+.env*
+node_modules/
