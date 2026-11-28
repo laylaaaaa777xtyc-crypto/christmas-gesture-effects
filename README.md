@@ -42,10 +42,6 @@ python3 -m http.server 8765
 | 背景音乐 | 开始页选择本地音频文件；或把音乐命名为 `santa-tell-me.mp3` 放在项目根目录，会自动加载 |
 | 背景亮度 | 右下角滑块调节 |
 | 没有摄像头 | 鼠标点击放烟花，键盘按 `H` 换帽子 |
-| 演示模式 | 访问 `?demo`，用合成数据自动轮播所有效果 |
-| 固定某个效果 | `?demo=<手势名>`，例如 `?demo=Heart` |
-
-`?demo=` 可用的手势名：`Open_Palm`、`Closed_Fist`、`Pointing_Up`、`Victory`、`Thumb_Up`、`ILoveYou`、`TwoPalms`、`Heart`。
 
 ## 项目结构
 

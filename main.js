@@ -962,29 +962,87 @@ function drawShocks(dt) {
 
 // ---------- MediaPipe ----------
 let gestureRec = null, faceLm = null, camReady = false;
-async function loadVision() {
+let visionPromise = null;
+
+// 复用同一个加载任务（幂等），预加载和正式调用共用一份结果
+function loadVision() {
+  if (!visionPromise) visionPromise = loadVisionCore().catch((e) => { visionPromise = null; throw e; });
+  return visionPromise;
+}
+
+// 带进度下载，返回 ArrayBuffer
+async function fetchWithProgress(url, onProgress) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(url + ' -> ' + res.status);
+  const total = Number(res.headers.get('Content-Length')) || 0;
+  if (!res.body || !total) { onProgress && onProgress(1, 1); return res.arrayBuffer(); }
+  const reader = res.body.getReader();
+  const chunks = [];
+  let received = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    received += value.length;
+    onProgress && onProgress(received, total);
+  }
+  const buf = new Uint8Array(received);
+  let off = 0;
+  for (const c of chunks) { buf.set(c, off); off += c.length; }
+  return buf.buffer;
+}
+
+async function loadVisionCore() {
+  $status.textContent = '正在加载识别引擎…';
   let mod, wasmBase;
   try { mod = await import('./vendor/vision_bundle.mjs'); wasmBase = new URL('./vendor/wasm', location.href).href; }
   catch { mod = await import(`${CDN}/vision_bundle.mjs`); wasmBase = `${CDN}/wasm`; }
   const { FilesetResolver, GestureRecognizer, FaceLandmarker } = mod;
 
-  const tryCreate = async (Cls, local, remote, extra) => {
-    const bases = [wasmBase, `${CDN}/wasm`];
-    for (const base of [...new Set(bases)]) {
-      const fs = await FilesetResolver.forVisionTasks(base);
-      for (const path of [local, remote]) {
-        for (const delegate of ['GPU', 'CPU']) {
-          try { return await Cls.createFromOptions(fs, { baseOptions: { modelAssetPath: path, delegate }, runningMode: 'VIDEO', ...extra }); }
-          catch (e) { console.warn('create failed', base, path, delegate, e); }
-        }
-      }
-    }
-    throw new Error('模型加载失败');
+  // 识别引擎（wasm）只解析一次，两个模型共用
+  let fs = null;
+  for (const base of [...new Set([wasmBase, `${CDN}/wasm`])]) {
+    try { fs = await FilesetResolver.forVisionTasks(base); break; }
+    catch (e) { console.warn('wasm load failed', base, e); }
+  }
+  if (!fs) throw new Error('识别引擎加载失败');
+
+  // 两个模型文件并行下载，并显示整体进度
+  const models = [
+    { name: '手势模型', local: './models/gesture_recognizer.task', remote: REMOTE_MODELS.gesture, bytes: 8373440 },
+    { name: '人脸模型', local: './models/face_landmarker.task', remote: REMOTE_MODELS.face, bytes: 3758596 },
+  ];
+  const totalBytes = models[0].bytes + models[1].bytes;
+  const got = [0, 0];
+  const paint = () => {
+    const p = (got[0] * models[0].bytes + got[1] * models[1].bytes) / totalBytes;
+    $status.textContent = p >= 1 ? '识别模型已就绪' : '正在加载识别模型… ' + Math.round(p * 100) + '%';
   };
-  $status.textContent = '正在加载手势识别模型…';
-  gestureRec = await tryCreate(GestureRecognizer, './models/gesture_recognizer.task', REMOTE_MODELS.gesture, { numHands: 2 });
-  $status.textContent = '正在加载人脸模型…';
-  faceLm = await tryCreate(FaceLandmarker, './models/face_landmarker.task', REMOTE_MODELS.face, { numFaces: 2 });
+  const fetchModel = async (m, i) => {
+    for (const url of [m.local, m.remote]) {
+      try {
+        const buf = await fetchWithProgress(url, (r, t) => { got[i] = t ? r / t : 1; paint(); });
+        return new Uint8Array(buf);
+      } catch (e) { console.warn('fetch model failed', url, e); }
+    }
+    throw new Error(m.name + ' 下载失败');
+  };
+  const [gBuf, fBuf] = await Promise.all([fetchModel(models[0], 0), fetchModel(models[1], 1)]);
+
+  // 并行初始化两个识别器（GPU 优先，失败回退 CPU / 路径加载）
+  const make = async (Cls, buf, path, extra) => {
+    for (const delegate of ['GPU', 'CPU']) {
+      try {
+        return await Cls.createFromOptions(fs, { baseOptions: { modelAssetBuffer: buf, delegate }, runningMode: 'VIDEO', ...extra });
+      } catch (e) { console.warn('create failed', delegate, e); }
+    }
+    return Cls.createFromOptions(fs, { baseOptions: { modelAssetPath: path, delegate: 'CPU' }, runningMode: 'VIDEO', ...extra });
+  };
+  const [g, f] = await Promise.all([
+    make(GestureRecognizer, gBuf, './models/gesture_recognizer.task', { numHands: 2 }),
+    make(FaceLandmarker, fBuf, './models/face_landmarker.task', { numFaces: 2 }),
+  ]);
+  gestureRec = g; faceLm = f;
 }
 
 async function startCamera() {
@@ -1009,16 +1067,12 @@ async function startMusic() {
 
 $start.addEventListener('click', async () => {
   $start.disabled = true;
-  try {
-    $status.textContent = '请求摄像头权限…';
-    await startCamera();
-  } catch (e) {
+  const cam = startCamera().catch((e) => {
     $status.textContent = '摄像头不可用：' + e.message + '（仍可用鼠标体验：移动=星光，点击=烟花，H=换帽）';
-  }
+  });
   startMusic();
-  if (DEMO) { $intro.classList.add('hide'); return; }
   try {
-    await loadVision();
+    await Promise.all([cam, loadVision()]);
   } catch (e) {
     console.error(e);
     $status.textContent = '识别模型加载失败，请检查网络后刷新：' + e.message;
@@ -1042,39 +1096,6 @@ window.addEventListener('mousemove', (e) => (mouse = { x: e.clientX, y: e.client
 canvas.addEventListener('click', (e) => firework(e.clientX, e.clientY, 0.8));
 window.addEventListener('keydown', (e) => { if (e.key.toLowerCase() === 'h') nextHat(); });
 
-// ---------- ?demo：无摄像头时用合成数据预览（?demo=Open_Palm 固定某个手势） ----------
-const DEMO = new URLSearchParams(location.search).has('demo');
-const DEMO_FIXED = new URLSearchParams(location.search).get('demo');
-function demoResults(now) {
-  const vw = vMap.vw || 1280, vh = vMap.vh || 720;
-  const N = (x, y) => ({ x: 1 - x, y }); // mirrored back to video space
-  const cx = 0.5 + Math.sin(now * 0.0007) * 0.06, cy = 0.62;
-  const face = Array.from({ length: 478 }, () => N(cx, cy));
-  face[10] = N(cx, cy - 0.17); face[234] = N(cx - 0.1, cy); face[454] = N(cx + 0.1, cy);
-  face[33] = N(cx - 0.05, cy - 0.05); face[263] = N(cx + 0.05, cy - 0.05); face[1] = N(cx, cy + 0.01);
-  const seq = ['Open_Palm', 'Closed_Fist', 'Pointing_Up', 'Victory', 'Thumb_Up', 'ILoveYou', 'TwoPalms', 'Heart'];
-  const g = DEMO_FIXED && DEMO_FIXED !== '1' && DEMO_FIXED !== '' ? DEMO_FIXED : seq[Math.floor(now / 3500) % seq.length];
-  const hand = (hx, hy) => Array.from({ length: 21 }, (_, j) => {
-    const a = (j / 21) * 6.28 + now * 0.002;
-    return N(hx + Math.cos(a) * 0.04 + (j === 8 ? Math.sin(now * 0.004) * 0.08 : 0), hy + Math.sin(a) * 0.06 - (j === 8 ? 0.05 : 0));
-  });
-  const two = g === 'TwoPalms', heart = g === 'Heart';
-  const name = two ? 'Open_Palm' : heart ? 'None' : g;
-  const heartHand = (sd) => Array.from({ length: 21 }, (_, j) => {
-    if (j === 4) return N(0.5 + sd * 0.008, 0.66);
-    if (j === 8 || j === 7 || j === 6) return N(0.5 + sd * (0.008 + (8 - j) * 0.02), 0.5 + (8 - j) * 0.01);
-    if (j === 0) return N(0.5 + sd * 0.1, 0.72);
-    if (j === 9) return N(0.5 + sd * 0.08, 0.56);
-    return N(0.5 + sd * 0.07, 0.6);
-  });
-  const lms = heart ? [heartHand(-1), heartHand(1)] : two ? [hand(0.22, 0.6), hand(0.78, 0.6)] : [hand(0.8, 0.55)];
-  return [{
-    landmarks: lms,
-    handedness: lms.map((_, i) => [{ categoryName: i ? 'Left' : 'Right' }]),
-    gestures: lms.map(() => [{ categoryName: name, score: 0.9 }]),
-  }, { faceLandmarks: [face] }];
-}
-
 // ---------- main loop ----------
 let last = performance.now(), lastVideoTime = -1, frame = 0;
 let handRes = null, faceRes = null;
@@ -1088,7 +1109,6 @@ function loop(now) {
     if (faceLm && frame % 2 === 0) { try { faceRes = faceLm.detectForVideo(video, now); } catch (e) { console.warn(e); } }
   }
   updateMap();
-  if (DEMO) [handRes, faceRes] = demoResults(now);
   analyse(now, dt);
   updateHands(handRes, now, dt);
   updateFaces(faceRes, dt);
@@ -1109,3 +1129,6 @@ function loop(now) {
   requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
+
+// 页面打开即后台预加载模型，用户点「开始」时基本已就绪，感知上秒开
+loadVision().catch(() => {});
